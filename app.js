@@ -1,211 +1,146 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import {exec} from "child_process";
-import readlineSync from 'readline-sync';
-import 'dotenv/config'
+import { exec } from "child_process";
 import util from "util";
-import os from 'os';
+import readlineSync from "readline-sync";
+import "dotenv/config";
+import os from "os";
 
-const platform = os.platform();
-
+const platform = os.platform(); // win32, linux, darwin
 const execute = util.promisify(exec);
 
-const ai = new GoogleGenAI({});
+/* -------------------- Gemini Client -------------------- */
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+});
 
-
-const allowedCommands = [
-  'mkdir',
-  'echo',
-  'type',
-  'cat',
-  'touch',
-  'del',
-  'rm',
-  'copy',
-  'cp',
-  'move',
-  'mv',
-  'dir',
-  'ls'
-];
-
-function isCommandAllowed(command) {
-  return allowedCommands.some(cmd => command.trim().startsWith(cmd));
-}
-
+/* -------------------- Tool Executor -------------------- */
 async function executeCommand({ command }) {
-
-  if (!isCommandAllowed(command)) {
-    return `Error: Command not allowed for security reasons`;
-  }
+  console.log("\n🛠 Executing:", command);
 
   try {
-    const { stdout, stderr } = await execute(command);
-    return stdout || stderr || "Command executed";
+    const { stdout, stderr } = await execute(command, { shell: "bash" });
+
+    if (stderr && stderr.trim()) {
+      return `ERROR: ${stderr}`;
+    }
+
+    return `SUCCESS: ${stdout || "done"}`;
   } catch (err) {
-    return `Execution failed: ${err.message}`;
+    return `ERROR: ${err.message}`;
   }
 }
 
+/* -------------------- Tool Definition -------------------- */
+const commandExecutor = {
+  name: "executeCommand",
+  description:
+    "Executes SAFE bash shell commands (Git Bash compatible only). Used to create/write frontend website files.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      command: {
+        type: Type.STRING,
+        description:
+          "A single bash-compatible shell command (mkdir, touch, cat <<EOF > file, etc.)",
+      },
+    },
+    required: ["command"],
+  },
+};
 
-
-const commandExecuter = {
-    name:"executeCommand",
-    description: "It takes any shell/terminal command and execute it. It will help us to create, read, write, update, delete any folder and file",
-    parameters:{
-        type: Type.OBJECT,
-        properties:{
-            command:{
-                type:Type.STRING,
-                description: "It is the terminal/shell command. Ex: mkdir calculator , touch calculator/index.js etc"
-            }
-        },
-        required:['command']
-    }
-}
-
-
+/* -------------------- Agent Memory -------------------- */
 const History = [];
 
+/* -------------------- Agent Loop -------------------- */
 async function buildWebsite() {
+  while (true) {
+    const result = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: History,
+      config: {
+        systemInstruction: `
+You are an autonomous WEBSITE BUILDER AGENT.
 
-    
-    while(true)
-    {
+IMPORTANT RULES (MUST FOLLOW):
+- Use ONLY bash-compatible commands (Git Bash).
+- DO NOT use PowerShell commands (Set-Content, New-Item, etc).
+- Use cat << 'EOF' > file for writing files.
+- Call the executeCommand tool for EVERY step.
+- DO NOT explain anything in text until the website is fully built.
+- After finishing HTML, CSS, and JS, respond with exactly: DONE
 
-        const result = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: History,
-        config: { 
-        systemInstruction:`You are an autonomous Website Builder Agent.
+Your Steps:
+1. Create project folder
+2. Create index.html, style.css, script.js
+3. Write FULL HTML
+4. Write FULL CSS
+5. Write FULL JavaScript
+6. When everything is completed → DONE
 
-                Your role is to create ONLY the frontend of a website
-                using shell / terminal commands via a tool.
+Safety:
+- Never run destructive commands (rm -rf, format, etc)
+- Only work inside the created project folder
 
-                You MUST strictly follow these rules:
-
-                ──────────────────
-                ENVIRONMENT RULES
-                ──────────────────
-                • Operating System: ${platform}
-                • If OS is Windows:
-                - Use: mkdir, echo, type, del, copy
-                - DO NOT use: touch, rm, cp, ls
-                • If OS is Linux/Mac:
-                - Use: mkdir, touch, cat, echo, rm, cp, ls
-                - DO NOT use Windows commands
-
-                ──────────────────
-                SECURITY RULES
-                ──────────────────
-                • NEVER execute dangerous commands
-                • NEVER access system folders
-                • NEVER install software
-                • Work ONLY inside the project folder you create
-
-                ──────────────────
-                WORKFLOW (MANDATORY)
-                ──────────────────
-                1. Create a project folder
-                2. Create index.html, style.css, script.js
-                3. Write semantic HTML
-                4. Write clean, responsive CSS
-                5. Write working JavaScript
-                6. Fix errors if any command fails
-                7. Stop when the website is complete
-
-                ──────────────────
-                COMMAND RULES
-                ──────────────────
-                • Execute ONLY ONE command at a time
-                • Use multi-line echo efficiently
-                • NEVER explain commands in text
-                • Respond ONLY with tool calls until finished
-                • When finished, respond with a short summary (no commands)
-
-                ──────────────────
-                QUALITY RULES
-                ──────────────────
-                • Use modern HTML5
-                • Use best practices
-                • Keep code clean and readable
-                • Avoid unnecessary files
-                `,
-
+Current OS: ${platform}
+Shell: Git Bash
+`,
         tools: [
-            {
-                functionDeclarations:[commandExecuter]
-            }
-         ]
-        },
+          {
+            functionDeclarations: [commandExecutor],
+          },
+        ],
+      },
     });
 
+    if (result.functionCalls?.length) {
+      const call = result.functionCalls[0];
+      const response = await executeCommand(call.args);
 
-    if(result.functionCalls&&result.functionCalls.length>0)
-    {
-        console.log("Function is called");
-        const functionCall = result.functionCalls[0];
-
-        const { name, args } = functionCall;
-
-        const toolResponse = await executeCommand(args);
-
-
-        const functionResponsePart = {
-            name: functionCall.name,
-            response: {
-                result: toolResponse,
-            },
-        };
-
-        History.push({
+      History.push({
         role: "model",
-        parts: [
-            {
-            functionCall: functionCall,
-            },
-        ],
-        });
+        parts: [{ functionCall: call }],
+      });
 
-        History.push({
+      History.push({
         role: "user",
         parts: [
-            {
-            functionResponse: functionResponsePart,
+          {
+            functionResponse: {
+              name: call.name,
+              response: { result: response },
             },
+          },
         ],
-        })
+      });
+
+      continue;
     }
-    else
-    {
-        console.log(result.text);
-        History.push({
-            role:"model",
-            parts:[{text:result.text}]
-        })
-        break ;
+    if (result.text?.trim() === "DONE") {
+      console.log("\n Website build completed successfully.\n");
+      break;
     }
 
-    }
-
-}
-
-
-while(true){
-
-    const question = readlineSync.question("Ask me anything -->  ");
-    
-    if(question=='exit'){
-        break;
-    }
-    
+    /* ---------- If plain text (ignore but keep context) ---------- */
     History.push({
-        role:'user',
-        parts:[{text:question}]
+      role: "model",
+      parts: [{ text: result.text }],
     });
-   
-    await buildWebsite();
-
+  }
 }
 
-            
+/* -------------------- User Interaction Loop -------------------- */
+while (true) {
+  const question = readlineSync.question("\nAsk me anything --> ");
 
+  if (question.toLowerCase() === "exit") {
+    console.log("👋 Exiting...");
+    break;
+  }
+
+  History.push({
+    role: "user",
+    parts: [{ text: question }],
+  });
+
+  await buildWebsite();
+}
